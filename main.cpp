@@ -1,145 +1,161 @@
 #include <Novice.h>
+#include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <imgui.h>
+#include <vector>
 
-// ---------- 2次元ベクトル ----------
-struct Vector2 {
-	float x;
-	float y;
+struct Vector3 {
+	float x, y, z;
+};
+struct Quaternion {
+	float x, y, z, w;
 };
 
-// ---------- 演算子 ----------
-Vector2 operator+(const Vector2& a, const Vector2& b) { return {a.x + b.x, a.y + b.y}; }
-Vector2 operator-(const Vector2& a, const Vector2& b) { return {a.x - b.x, a.y - b.y}; }
-Vector2 operator*(float s, const Vector2& v) { return {s * v.x, s * v.y}; }
+// ----- キーフレームの型 -----
+struct KeyframeVector3 {
+	float time;    // 何秒の時点か
+	Vector3 value; // その時の値
+};
+struct KeyframeQuaternion {
+	float time;
+	Quaternion value;
+};
 
-// ---------- 長さ（三平方の定理） ----------
-float Length(const Vector2& v) { return std::sqrt(v.x * v.x + v.y * v.y); }
+// ----- 補助関数 -----
+Vector3 Lerp(const Vector3& a, const Vector3& b, float t) { return {(1 - t) * a.x + t * b.x, (1 - t) * a.y + t * b.y, (1 - t) * a.z + t * b.z}; }
 
-// ---------- 正規化（長さを1にする） ----------
-Vector2 Normalize(const Vector2& v) {
-	float length = Length(v);
-	if (length == 0.0f) {
-		return {0.0f, 0.0f};
+float Dot(const Quaternion& a, const Quaternion& b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+
+Quaternion Slerp(Quaternion q0, Quaternion q1, float t) {
+	float dot = Dot(q0, q1);
+	// 内積がマイナスなら遠回りになるので、片方を反転して近道にする
+	if (dot < 0.0f) {
+		q1 = {-q1.x, -q1.y, -q1.z, -q1.w};
+		dot = -dot;
 	}
-	return {v.x / length, v.y / length};
+	float scale0, scale1;
+	if (dot >= 0.9995f) {
+		// ほぼ同じ向きなら sin が 0 に近いので、単純な線形補間で代用
+		scale0 = 1.0f - t;
+		scale1 = t;
+	} else {
+		float theta = std::acos(dot);
+		float sinTheta = std::sin(theta);
+		scale0 = std::sin((1.0f - t) * theta) / sinTheta;
+		scale1 = std::sin(t * theta) / sinTheta;
+	}
+	return {scale0 * q0.x + scale1 * q1.x, scale0 * q0.y + scale1 * q1.y, scale0 * q0.z + scale1 * q1.z, scale0 * q0.w + scale1 * q1.w};
 }
 
-// ---------- 位置 B(t) ----------
-Vector2 Bezier(const Vector2& p0, const Vector2& p1, const Vector2& p2, float t) {
-	float u = 1.0f - t;
-	return (u * u) * p0 + (2.0f * u * t) * p1 + (t * t) * p2;
+// ----- CalculateValue（位置：Lerp版）-----
+Vector3 CalculateValue(const std::vector<KeyframeVector3>& keyframes, float time) {
+	if (time <= keyframes.front().time)
+		return keyframes.front().value;
+	for (size_t i = 0; i + 1 < keyframes.size(); ++i) {
+		size_t next = i + 1;
+		if (keyframes[i].time <= time && time <= keyframes[next].time) {
+			float t = (time - keyframes[i].time) / (keyframes[next].time - keyframes[i].time);
+			return Lerp(keyframes[i].value, keyframes[next].value, t);
+		}
+	}
+	return keyframes.back().value; // 末尾以降
 }
 
-// ---------- 接線ベクトル B'(t) ----------
-Vector2 BezierDerivative(const Vector2& p0, const Vector2& p1, const Vector2& p2, float t) {
-	float u = 1.0f - t;
-	return (2.0f * u) * (p1 - p0) + (2.0f * t) * (p2 - p1);
+// ----- CalculateValue（回転：Slerp版）オーバーロード -----
+Quaternion CalculateValue(const std::vector<KeyframeQuaternion>& keyframes, float time) {
+	if (time <= keyframes.front().time)
+		return keyframes.front().value;
+	for (size_t i = 0; i + 1 < keyframes.size(); ++i) {
+		size_t next = i + 1;
+		if (keyframes[i].time <= time && time <= keyframes[next].time) {
+			float t = (time - keyframes[i].time) / (keyframes[next].time - keyframes[i].time);
+			return Slerp(keyframes[i].value, keyframes[next].value, t);
+		}
+	}
+	return keyframes.back().value;
 }
 
-// ---------- 車（先端を向きに向けた三角形）を描く ----------
-void DrawCar(const Vector2& pos, const Vector2& derivative, unsigned int color) {
-	Vector2 dir = Normalize(derivative); // 進む向き（長さ1）
-	Vector2 side = {-dir.y, dir.x};      // 向きに直角な方向
-	Vector2 tip = pos + 20.0f * dir;     // 先端
-	Vector2 left = pos - (10.0f * dir) + (8.0f * side);
-	Vector2 right = pos - (10.0f * dir) - (8.0f * side);
-	Novice::DrawTriangle(
-	    static_cast<int>(tip.x), static_cast<int>(tip.y), static_cast<int>(left.x), static_cast<int>(left.y), static_cast<int>(right.x), static_cast<int>(right.y), color, kFillModeSolid);
-}
-
-const char kWindowTitle[] = "Bezier Race";
-const int kWindowWidth = 1280;
-const int kWindowHeight = 720;
+const char kWindowTitle[] = "Keyframe Animation";
 
 int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
-	Novice::Initialize(kWindowTitle, kWindowWidth, kWindowHeight);
-
-	char keys[256] = {0};
-	char preKeys[256] = {0};
-
-	const Vector2 p0 = {200.0f, 570.0f};
-	const Vector2 p1 = {800.0f, 70.0f};
-	const Vector2 p2 = {1080.0f, 570.0f};
+	Novice::Initialize(kWindowTitle, 1280, 720);
 
 	const float kDeltaTime = 1.0f / 60.0f;
-	const int kRoadSegments = 64;
-	const unsigned int kColorRoad = 0xFFFFFFFF;
-	const unsigned int kColorCarA = 0xFF4040FF; // 赤：t一定
-	const unsigned int kColorCarB = 0x40C0FFFF; // 水色：速さ一定
+	const float kDuration = 3.0f;
+	const float kBoxSize = 60.0f;
+	const float kPi = 3.14159265f;
 
-	float tA = 0.0f;
-	float tB = 0.0f;
-	float speed = 350.0f; // 車Bの速さ(px/s)
+	// 位置キー（4点）
+	std::vector<KeyframeVector3> translateKeys = {
+	    {0.0f, {240.0f, 520.0f, 0.0f} },
+	    {1.0f, {640.0f, 160.0f, 0.0f} },
+	    {2.0f, {1040.0f, 520.0f, 0.0f}},
+	    {3.0f, {240.0f, 520.0f, 0.0f} },
+	};
 
-	Vector2 prevA = Bezier(p0, p1, p2, tA);
-	Vector2 prevB = Bezier(p0, p1, p2, tB);
-	float measuredA = 0.0f;
-	float measuredB = 0.0f;
+	// 回転キー（3点）：1.5秒は軸(0.3,1,0.2)を正規化して0.75π回転
+	float len = std::sqrt(0.3f * 0.3f + 1.0f + 0.2f * 0.2f);
+	float ax = 0.3f / len, ay = 1.0f / len, az = 0.2f / len;
+	float half = 0.75f * kPi * 0.5f;
+	std::vector<KeyframeQuaternion> rotateKeys = {
+	    {0.0f, {0, 0, 0, 1}	                                                               },
+	    {1.5f, {ax * std::sin(half), ay * std::sin(half), az * std::sin(half), std::cos(half)}},
+	    {3.0f, {0, 0, 0, 1}	                                                               },
+	};
+
+	float currentTime = 0.0f;
+	bool isPlaying = true;
+	bool isLoop = true;
 
 	while (Novice::ProcessMessage() == 0) {
 		Novice::BeginFrame();
-		std::memcpy(preKeys, keys, 256);
-		Novice::GetHitKeyStateAll(keys);
 
 		// ===== 更新 =====
-		ImGui::Begin("Race");
-		ImGui::SliderFloat("speed (car B)", &speed, 100.0f, 800.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-
-		// 車A：毎フレーム同じだけ t を進める（3秒で1周）
-		tA += kDeltaTime / 3.0f;
-		bool wrappedA = false;
-		if (tA >= 1.0f) {
-			tA = 0.0f;
-			wrappedA = true;
+		if (isPlaying) {
+			currentTime += kDeltaTime;
+			if (currentTime > kDuration) {
+				if (isLoop) {
+					currentTime = std::fmod(currentTime, kDuration);
+				} else {
+					currentTime = kDuration;
+					isPlaying = false;
+				}
+			}
 		}
 
-		// 車B：速さから h を逆算して t を進める
-		Vector2 derivB = BezierDerivative(p0, p1, p2, tB);
-		float h = speed * kDeltaTime / Length(derivB);
-		tB += h;
-		bool wrappedB = false;
-		if (tB >= 1.0f) {
-			tB = 0.0f;
-			wrappedB = true;
-		}
+		Vector3 translate = CalculateValue(translateKeys, currentTime);
+		Quaternion rotate = CalculateValue(rotateKeys, currentTime);
 
-		Vector2 posA = Bezier(p0, p1, p2, tA);
-		Vector2 posB = Bezier(p0, p1, p2, tB);
-		Vector2 derivA = BezierDerivative(p0, p1, p2, tA);
-		derivB = BezierDerivative(p0, p1, p2, tB);
-
-		// 実際の速さ = 前フレームとの距離 ÷ deltaTime（戻った瞬間は測らない）
-		if (!wrappedA) {
-			measuredA = Length(posA - prevA) / kDeltaTime;
+		// ===== ImGui =====
+		ImGui::Begin("Keyframe Animation (Linear)");
+		if (ImGui::Button(isPlaying ? "Pause" : "Play")) {
+			if (!isPlaying && currentTime >= kDuration)
+				currentTime = 0.0f; // 末尾で止まっていたら先頭へ
+			isPlaying = !isPlaying;
 		}
-		if (!wrappedB) {
-			measuredB = Length(posB - prevB) / kDeltaTime;
-		}
-		prevA = posA;
-		prevB = posB;
-
-		ImGui::Text("Car A (red)  measured speed: %.1f px/s", measuredA);
-		ImGui::Text("Car B (blue) measured speed: %.1f px/s", measuredB);
-		ImGui::Text("Car B |B'(t)|: %.1f", Length(derivB));
+		ImGui::SameLine();
+		ImGui::Checkbox("Loop", &isLoop);
+		ImGui::SliderFloat("Time (s)", &currentTime, 0.0f, kDuration);
+		ImGui::Separator();
+		ImGui::Text("Translate: (%.1f, %.1f, %.1f)", translate.x, translate.y, translate.z);
+		ImGui::Text("Rotate:    (%.2f, %.2f, %.2f, %.2f)", rotate.x, rotate.y, rotate.z, rotate.w);
 		ImGui::End();
 
 		// ===== 描画 =====
-		for (int i = 0; i < kRoadSegments; ++i) {
-			float t0 = static_cast<float>(i) / static_cast<float>(kRoadSegments);
-			float t1 = static_cast<float>(i + 1) / static_cast<float>(kRoadSegments);
-			Vector2 c0 = Bezier(p0, p1, p2, t0);
-			Vector2 c1 = Bezier(p0, p1, p2, t1);
-			Novice::DrawLine(static_cast<int>(c0.x), static_cast<int>(c0.y), static_cast<int>(c1.x), static_cast<int>(c1.y), kColorRoad);
+		// キーの折れ線と各キー点
+		for (size_t i = 0; i + 1 < translateKeys.size(); ++i) {
+			Novice::DrawLine(
+			    static_cast<int>(translateKeys[i].value.x), static_cast<int>(translateKeys[i].value.y), static_cast<int>(translateKeys[i + 1].value.x), static_cast<int>(translateKeys[i + 1].value.y),
+			    0xFFFFFFFF);
 		}
-		DrawCar(posA, derivA, kColorCarA);
-		DrawCar(posB, derivB, kColorCarB);
+		for (const auto& k : translateKeys) {
+			Novice::DrawEllipse(static_cast<int>(k.value.x), static_cast<int>(k.value.y), 5, 5, 0.0f, 0xFFFFFFFF, kFillModeSolid);
+		}
+		// 補間した位置の四角形
+		Novice::DrawBox(
+		    static_cast<int>(translate.x - kBoxSize * 0.5f), static_cast<int>(translate.y - kBoxSize * 0.5f), static_cast<int>(kBoxSize), static_cast<int>(kBoxSize), 0.0f, 0x4FC3F7FF, kFillModeSolid);
 
 		Novice::EndFrame();
-		if (preKeys[DIK_ESCAPE] == 0 && keys[DIK_ESCAPE] != 0) {
-			break;
-		}
 	}
 
 	Novice::Finalize();
